@@ -1,19 +1,24 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { existsSync, promises as fs } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createMockPve } from './mock-pve.mjs'
 import { PveAccessService } from '../lib/service.js'
 
+const bundledSkillDir = fileURLToPath(new URL('../skill/proxmox-vm-ops', import.meta.url))
 const skillDir = process.env.PVE_OPS_SKILL_DIR
-  || join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'skills', 'proxmox-vm-ops')
+  || bundledSkillDir
 const PVE_PY = join(skillDir, 'scripts', 'pve.py')
 const PVE_CONSOLE_PY = join(skillDir, 'scripts', 'pve_console.py')
 
 if (!existsSync(PVE_PY) || !existsSync(PVE_CONSOLE_PY)) {
-  console.log(`SKIP token-skill integration test: proxmox-vm-ops scripts not found under ${skillDir}`)
-  process.exit(0)
+  if (process.env.PVE_OPS_SKILL_DIR) {
+    console.log(`SKIP token-skill integration test: proxmox-vm-ops scripts not found under ${skillDir}`)
+    process.exit(0)
+  }
+  throw new Error(`bundled proxmox-vm-ops scripts are missing under ${skillDir}`)
 }
 
 const records = new Map()
@@ -31,7 +36,7 @@ const credentials = {
 function run(script, args, env) {
   return new Promise((resolve, reject) => {
     const child = spawn('python3', [script, ...args], {
-      env: { ...process.env, ...env },
+      env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1', ...env },
     })
     let stdout = ''
     let stderr = ''

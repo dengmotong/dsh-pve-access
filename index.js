@@ -9,6 +9,7 @@
  */
 import { PveAccessError } from './lib/api.js'
 import { LEVELS, PveAccessService } from './lib/service.js'
+import { armAgentScopedSkill, registerBundledSkill } from './lib/skill.js'
 
 export { LEVELS, PveAccessError, PveAccessService }
 export const name = 'dsh-pve-access'
@@ -585,6 +586,12 @@ export function apply(ctx) {
   for (const tool of makeTools(service, ctx.approval)) {
     ctx.effect(() => ctx.tools.register(tool))
   }
+  // Ship the matching proxmox-vm-ops skill with the plugin so a fresh install
+  // can use the issued token environment variables without a manual skill copy.
+  ctx.inject(['skills'], (scoped) => {
+    scoped.effect(() => registerBundledSkill(scoped, ctx.logger ?? console))
+  })
+  ctx.effect(() => armAgentScopedSkill(ctx, ctx.logger ?? console))
   ctx.inject(['connection'], (scoped) => {
     scoped.effect(() => {
       const disposers = makeRoutes(service).map((route) => scoped.connection.fetch.register(route))

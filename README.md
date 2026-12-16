@@ -31,10 +31,12 @@
 
 ```bash
 dsh plugin --profile web add \
-  https://github.com/dengmotong/dsh-pve-access/releases/download/v0.1.1/dsh-pve-access-0.1.1.tgz
+  https://github.com/dengmotong/dsh-pve-access/releases/download/v0.1.2/dsh-pve-access-0.1.2.tgz
 ```
 
 安装后在 DSH 的「插件」页确认 `dsh-pve-access` 已启用；当前 profile 禁用 HMR 时需要重启 DSH。以目录或链接方式安装时，不要把插件目录移动到别处。
+
+插件自带匹配版本的 `proxmox-vm-ops` 技能（说明与脚本都在包的 `skill/proxmox-vm-ops/` 中）。启用插件后，该技能会自动出现在 DSH 的技能目录里，无需另外复制到 `$DSH_HOME/skills`；停用插件时它随之消失。项目级同名技能仍然优先，用户目录里的同名旧版技能会被插件内置版本覆盖。
 
 然后：
 
@@ -96,7 +98,7 @@ PVE_API_TOKEN=dsh-access@pve!dsh-1a2b3c4d=<token secret>
 PVE_VERIFY=0
 ```
 
-`proxmox-vm-ops` 的 `pve.py` 需要支持这些变量（检测到令牌形式的用户名或 `PVE_API_TOKEN` 后改用 `PVEAPIToken` 头，而不是申请 ticket）。本插件的开发环境已经为该技能加入这项支持；如果你使用的 `proxmox-vm-ops` 版本仍只支持 ticket 登录，需要先升级，或为它的 `pve.py` 加上 `PVEAPIToken` 认证。示例：
+插件内置的 `proxmox-vm-ops` 已支持这些变量（检测到令牌形式的用户名或 `PVE_API_TOKEN` 后改用 `PVEAPIToken` 头，而不是申请 ticket），启用插件即可使用，不需要单独安装或升级该技能。示例：
 
 ```bash
 python3 scripts/pve.py ls
@@ -171,7 +173,8 @@ python3 scripts/pve.py snapshot 101 before-upgrade
 ```bash
 node --check index.js
 node --check client.js
-node --test test/service.test.mjs test/token-skill-integration.mjs test/routes.test.mjs test/client-static.test.mjs
+node --test test/service.test.mjs test/token-skill-integration.mjs test/skill.test.mjs \
+  test/routes.test.mjs test/client-static.test.mjs
 ```
 
 `test/live-pve-check.mjs` 可用环境变量对真实 PVE 做只读连接/清单检查：
@@ -183,4 +186,4 @@ PVE_HOST=pve.example.com PVE_USER=admin@pve PVE_PASSWORD='…' \
 
 不要在测试文件里写死真实凭据。
 
-`test/token-skill-integration.mjs` 会调用 `PVE_OPS_SKILL_DIR`（默认 `$DSH_HOME/skills/proxmox-vm-ops`，再默认 `~/.dsh/skills/proxmox-vm-ops`）下的 `scripts/pve.py` 和 `scripts/pve_console.py`。没有安装这个技能时，该测试会跳过而不是失败。
+`test/token-skill-integration.mjs` 默认调用插件内置 `skill/proxmox-vm-ops/` 下的 `scripts/pve.py` 和 `scripts/pve_console.py`；也可以通过 `PVE_OPS_SKILL_DIR` 指向另一个技能目录（例如用户自己安装的版本）。指定的外部目录缺少脚本时，该测试会跳过而不是失败。

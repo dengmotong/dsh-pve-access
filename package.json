@@ -1,6 +1,6 @@
 {
   "name": "dsh-pve-access",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "type": "module",
   "description": "User-approved, per-conversation, VM-scoped Proxmox VE API token grants with PVE node/guest/storage status, native DSH approval prompts, connection management and a security audit.",
@@ -37,6 +37,9 @@
     "index.js",
     "client.js",
     "lib",
+    "skill/proxmox-vm-ops/SKILL.md",
+    "skill/proxmox-vm-ops/scripts/*.py",
+    "skill/proxmox-vm-ops/scripts/*.sh",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
