@@ -1,0 +1,9 @@
+# Bundle layer of dsh-pve-access.
+#
+# A single Host row. Connection details, the administrator password and issued
+# token secrets are not stored in this patch: the connection lives in the
+# profile's credential store and each token secret is held as a credential
+# record, so the profile YAML stays free of secrets.
+- insert:
+    - id: pve-access
+      name: dsh-pve-access
