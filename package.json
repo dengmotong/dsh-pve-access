@@ -1,6 +1,6 @@
 {
   "name": "dsh-pve-access",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "description": "User-approved, per-conversation, VM-scoped Proxmox VE API token grants with PVE node/guest/storage status, native DSH approval prompts, connection management and a security audit.",

@@ -249,6 +249,33 @@ class GuestTerminal:
             self.ws.set_timeout(self.timeout)
         return out
 
+    def wait_for(self, classify, timeout: float = 5.0):
+        """Read until ``classify(text)`` returns a non-None state.
+
+        ``classify`` receives the ANSI-stripped text accumulated since this
+        call started. Returns ``(text, state)``; ``state`` is ``None`` when
+        the timeout expires without a recognized state.
+        """
+        buf = b""
+        deadline = time.time() + timeout
+        self.ws.set_timeout(min(0.25, timeout))
+        try:
+            while time.time() < deadline:
+                try:
+                    _, data = self.ws.recv()
+                except (socket.timeout, TimeoutError):
+                    continue
+                except ConnectionError:
+                    break
+                buf += data
+                text = strip_ansi(buf)
+                state = classify(text)
+                if state is not None:
+                    return text, state
+            return strip_ansi(buf), None
+        finally:
+            self.ws.set_timeout(self.timeout)
+
     def run(self, command: str, settle: float = 0.35, hard_timeout: float = 30.0) -> dict:
         """Run one command and return {rc, output, raw_len}."""
         token = f"__END_{os.urandom(4).hex()}__"

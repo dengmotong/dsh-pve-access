@@ -14,6 +14,11 @@ Commands:
   ssh-disable <vmid>           put SSH back the way it was
   info <vmid>                  kind, addresses, sshd presence
 
+The PVE console is the guest's own console, not a shell. If it displays a
+login/password prompt, the script stops instead of feeding commands to the
+prompt. Ask the user for the guest credentials (set PVE_GUEST_USER and
+PVE_GUEST_LOGIN_PASSWORD) or for another approach; never retry in a loop.
+
 `ssh-enable` records the pre-change state inside the guest under
 /root/.pve-ssh-toggle/ so that `ssh-disable` can restore it exactly, even from
 a later session. Nothing is invented: the backup is the guest's own
@@ -23,8 +28,10 @@ sshd_config.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -93,6 +100,104 @@ def run(t: pveterm.GuestTerminal, cmd: str, timeout: float = 30.0) -> tuple[int 
 
 
 # --------------------------------------------------------------------------
+# guest console login
+# --------------------------------------------------------------------------
+LOGIN_FAILURE = re.compile(r"(?i)\b(login incorrect|authentication failure|sorry, try again)\b")
+LOGIN_PROMPT = re.compile(r"(?i)\blogin:\s*$")
+PASSWORD_PROMPT = re.compile(r"(?i)\bpassword:\s*$")
+SHELL_PROMPT = re.compile(r"[#$>]\s*$")
+
+
+def console_state(text: str) -> str | None:
+    """Classify the last line of a console screen: login, password or shell."""
+    if LOGIN_FAILURE.search(text):
+        return "login-failed"
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return None
+    last = lines[-1]
+    if LOGIN_PROMPT.search(last):
+        return "login"
+    if PASSWORD_PROMPT.search(last):
+        return "password"
+    if SHELL_PROMPT.search(last):
+        return "shell"
+    return None
+
+
+def guest_credentials(args) -> tuple[str | None, str | None]:
+    user = args.guest_user or os.environ.get("PVE_GUEST_USER")
+    password = args.guest_password or os.environ.get("PVE_GUEST_LOGIN_PASSWORD")
+    if password and not user:
+        user = "root"
+    return user, password
+
+
+def login_guest(t: pveterm.GuestTerminal, args) -> dict:
+    """Log into a guest console when it presents a login prompt.
+
+    Returns ``{"ok": bool, ...}``. Callers must not send commands to the
+    console when ``ok`` is false: that is how a login prompt turns into a
+    retry loop.
+    """
+    text, state = t.wait_for(console_state, timeout=3.0)
+    base = {"state": state, "output": text}
+    if state in (None, "shell"):
+        return {"ok": True, **base}
+    if state == "login-failed":
+        return {"ok": False, "login_required": True, "login_failed": True, **base}
+    if state == "password":
+        return {"ok": False, "login_required": True, **base}
+    user, password = guest_credentials(args)
+    if not user or not password:
+        return {"ok": False, "login_required": True, **base}
+
+    t.write(f"{user}\r")
+    text, state = t.wait_for(console_state, timeout=5.0)
+    base = {"state": state, "output": text}
+    if state == "shell":
+        return {"ok": True, "logged_in": True, **base}
+    if state != "password":
+        return {"ok": False, "login_required": True, "login_failed": True, **base}
+
+    t.write(f"{password}\r")
+    text, state = t.wait_for(console_state, timeout=10.0)
+    base = {"state": state, "output": text}
+    if state == "shell":
+        return {"ok": True, "logged_in": True, **base}
+    return {"ok": False, "login_required": True, "login_failed": True, **base}
+
+
+def login_required_message(login: dict) -> str:
+    prefix = "guest console login failed" if login.get("login_failed") else "guest console requires login"
+    return (
+        f"{prefix}: the command was NOT sent. Ask the user for the guest login "
+        "(set PVE_GUEST_USER and PVE_GUEST_LOGIN_PASSWORD), for the user to log in "
+        "manually, or for permission to switch the LXC console mode. "
+        "Do not retry in a loop."
+    )
+
+
+@contextmanager
+def guest_session(args):
+    c = client(args)
+    node = node_of(c, args)
+    kind = guest_kind(c, node, args.vmid)
+    with terminal(c, node, args.vmid, kind) as t:
+        login = login_guest(t, args)
+        yield c, node, kind, t, login
+
+
+def require_login(args, kind: str, login: dict) -> None:
+    if login["ok"]:
+        return
+    if login.get("output"):
+        print(login["output"], file=sys.stderr)
+    print(f"[{login_required_message(login)}]", file=sys.stderr)
+    raise SystemExit(2)
+
+
+# --------------------------------------------------------------------------
 # ssh provisioning
 # --------------------------------------------------------------------------
 def ssh_effective(t: pveterm.GuestTerminal) -> dict:
@@ -143,10 +248,8 @@ def ssh_state(t: pveterm.GuestTerminal) -> dict:
 
 
 def cmd_ssh_status(args) -> None:
-    c = client(args)
-    node = node_of(c, args)
-    kind = guest_kind(c, node, args.vmid)
-    with terminal(c, node, args.vmid, kind) as t:
+    with guest_session(args) as (_c, node, kind, t, login):
+        require_login(args, kind, login)
         st = ssh_state(t)
         _, addrs = run(t, "hostname -I 2>/dev/null || ip -4 -o addr show | awk '{print $4}'")
         st["ADDRESSES"] = " ".join(addrs.split())
@@ -168,12 +271,10 @@ def cmd_ssh_status(args) -> None:
 
 
 def cmd_ssh_enable(args) -> None:
-    c = client(args)
-    node = node_of(c, args)
-    kind = guest_kind(c, node, args.vmid)
     pw = args.root_password or os.environ.get("PVE_GUEST_PASSWORD")
 
-    with terminal(c, node, args.vmid, kind) as t:
+    with guest_session(args) as (_c, node, kind, t, login):
+        require_login(args, kind, login)
         st = ssh_state(t)
         if st.get("SSHD") != "yes":
             raise SystemExit(
@@ -249,11 +350,8 @@ def cmd_ssh_enable(args) -> None:
 
 
 def cmd_ssh_disable(args) -> None:
-    c = client(args)
-    node = node_of(c, args)
-    kind = guest_kind(c, node, args.vmid)
-
-    with terminal(c, node, args.vmid, kind) as t:
+    with guest_session(args) as (_c, node, kind, t, login):
+        require_login(args, kind, login)
         rc, _ = run(t, f"test -f {STATE_DIR}/sshd_config.orig")
         if rc != 0 and not args.hard:
             raise SystemExit(
@@ -318,10 +416,26 @@ def shell_quote(s: str) -> str:
 
 
 def cmd_exec(args) -> None:
-    c = client(args)
-    node = node_of(c, args)
-    kind = guest_kind(c, node, args.vmid)
-    with terminal(c, node, args.vmid, kind) as t:
+    with guest_session(args) as (_c, _node, kind, t, login):
+        if not login["ok"]:
+            result = {
+                "rc": None,
+                "timed_out": True,
+                "output": login.get("output", ""),
+                "raw_len": len(login.get("output", "").encode()),
+                "vmid": args.vmid,
+                "kind": kind,
+                "login_required": True,
+                "login_failed": bool(login.get("login_failed")),
+                "message": login_required_message(login),
+            }
+            if args.json:
+                print(json.dumps(result, indent=2))
+            else:
+                if result["output"]:
+                    print(result["output"])
+                print(f"[{result['message']}]", file=sys.stderr)
+            sys.exit(2)
         r = t.run(args.command, hard_timeout=args.timeout)
     if args.json:
         print(json.dumps({**r, "vmid": args.vmid, "kind": kind}, indent=2))
@@ -334,14 +448,12 @@ def cmd_exec(args) -> None:
 
 
 def cmd_info(args) -> None:
-    c = client(args)
-    node = node_of(c, args)
-    kind = guest_kind(c, node, args.vmid)
     row = {}
-    for r in c.call("/cluster/resources") or []:
-        if r.get("vmid") == args.vmid:
-            row = r
-    with terminal(c, node, args.vmid, kind) as t:
+    with guest_session(args) as (c, node, kind, t, login):
+        require_login(args, kind, login)
+        for r in c.call("/cluster/resources") or []:
+            if r.get("vmid") == args.vmid:
+                row = r
         _, out = run(t, "hostname; echo ---; hostname -I 2>/dev/null; echo ---; "
                         "cat /etc/os-release 2>/dev/null | grep -E '^(ID|VERSION_ID)='")
     print(f"vmid   : {args.vmid}  ({kind}, {row.get('status','?')})  name={row.get('name','?')}")
@@ -351,11 +463,9 @@ def cmd_info(args) -> None:
 
 
 def cmd_shell(args) -> None:
-    c = client(args)
-    node = node_of(c, args)
-    kind = guest_kind(c, node, args.vmid)
-    print(f"# console to {kind} {args.vmid}; blank line or Ctrl-D exits", file=sys.stderr)
-    with terminal(c, node, args.vmid, kind) as t:
+    with guest_session(args) as (_c, _node, kind, t, login):
+        require_login(args, kind, login)
+        print(f"# console to {kind} {args.vmid}; blank line or Ctrl-D exits", file=sys.stderr)
         t.drain(0.4)
         while True:
             try:
@@ -375,6 +485,8 @@ def main() -> None:
     p.add_argument("--user")
     p.add_argument("--password")
     p.add_argument("--node")
+    p.add_argument("--guest-user", help="guest console login user (default: $PVE_GUEST_USER or root when a password is set)")
+    p.add_argument("--guest-password", help="guest console login password (prefer $PVE_GUEST_LOGIN_PASSWORD)")
     p.add_argument("--json", action="store_true")
     p.add_argument("--kind", default="auto", choices=["auto", "lxc", "qemu"])
     sub = p.add_subparsers(dest="cmd", required=True)

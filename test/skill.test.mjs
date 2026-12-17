@@ -98,3 +98,15 @@ test('armAgentScopedSkill registers in existing and new Agent scopes and cleans 
   assert.equal(disposed.length, 2)
   assert.equal(listeners.size, 0)
 })
+
+test('the bundled skill stops at guest console login prompts instead of looping', async () => {
+  const skill = await readFile(join(skillDir, 'SKILL.md'), 'utf8')
+  const consoleScript = await readFile(join(skillDir, 'scripts', 'pve_console.py'), 'utf8')
+  assert.match(skill, /Guest login prompt — stop and ask the user, never loop/u)
+  assert.match(skill, /login_required/u)
+  assert.match(skill, /PVE_GUEST_LOGIN_PASSWORD/u)
+  assert.match(skill, /Do not retry the command/u)
+  assert.match(skill, /cmode=shell/u)
+  assert.match(consoleScript, /PVE_GUEST_LOGIN_PASSWORD/u)
+  assert.match(consoleScript, /login_required/u)
+})

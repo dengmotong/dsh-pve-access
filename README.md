@@ -31,7 +31,7 @@
 
 ```bash
 dsh plugin --profile web add \
-  https://github.com/dengmotong/dsh-pve-access/releases/download/v0.2.0/dsh-pve-access-0.2.0.tgz
+  https://github.com/dengmotong/dsh-pve-access/releases/download/v0.2.1/dsh-pve-access-0.2.1.tgz
 ```
 
 安装后在 DSH 的「插件」页确认 `dsh-pve-access` 已启用；当前 profile 禁用 HMR 时需要重启 DSH。以目录或链接方式安装时，不要把插件目录移动到别处。
@@ -108,6 +108,8 @@ python3 scripts/pve_console.py exec 101 'uptime'   # 仅 manage 级别
 
 **控制台限制与说明**：PVE 8.4.21 的 API token 不能访问 `termproxy`/VNC，因此本插件不再签发 token，而是签发临时 PVE 用户。`manage` 级的 `PVEVMAdmin` 包含 `VM.Console`，所以可以直接使用 console；`read`/`operate` 级没有 `VM.Console`，仍不能进入 console。节点/宿主机层权限（`Sys.*`）不在任何级别中。
 
+**来宾登录提示**：PVE console 是虚拟机/容器自己的控制台，不是宿主机 shell。LXC 默认 `cmode=tty` 会停在来宾的 `login:` 提示；脚本此时会停止并向代理返回 `login_required`，不会把命令继续送给登录提示。可按内置技能指引向用户申请来宾账号密码（通过 `PVE_GUEST_USER` / `PVE_GUEST_LOGIN_PASSWORD` 环境变量），或由用户自行登录，或经用户明确批准后将 LXC 切到 `cmode=shell` 并重启；不要在登录提示上反复重试。
+
 **吊销说明**：删除临时用户会阻止之后的新登录，但 PVE 不会自动终止已经建立的终端会话；PVE 8 的 ticket 默认约 2 小时有效。插件删除 ACL 是立即切断新 API 权限的关键步骤，仍不能强制断开已经打开的 console 会话。需要严格即时断开时，需要另外实现由插件代理 console 连接的方案。
 
 ## 安全模型
@@ -175,7 +177,7 @@ python3 scripts/pve_console.py exec 101 'uptime'   # 仅 manage 级别
 node --check index.js
 node --check client.js
 node --test test/service.test.mjs test/skill-integration.mjs test/skill.test.mjs \
-  test/routes.test.mjs test/client-static.test.mjs
+  test/console-login.test.mjs test/routes.test.mjs test/client-static.test.mjs
 ```
 
 `test/live-pve-check.mjs` 可用环境变量对真实 PVE 做只读连接/清单检查：

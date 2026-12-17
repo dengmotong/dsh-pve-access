@@ -89,7 +89,8 @@ python3 scripts/pve.py raw "/nodes/pve/tasks/<UPID>/status"
 
 Runs commands inside a guest through PVE's own console proxy (`termproxy`).
 This is the channel for a PVE-only account: LXC gets a pty into the container,
-QEMU gets its serial console. No host shell, no SSH, no guest credentials.
+QEMU gets its serial console. It does not give a host shell and does not need
+SSH; the guest console may still ask for the guest's own login.
 
 ```bash
 python3 scripts/pve_console.py info 117          # kind, name, addresses, OS
@@ -99,7 +100,9 @@ python3 scripts/pve_console.py shell 117         # line-based interactive
 ```
 
 `exec` prints the command's output and exits with its status (0 ok, non-zero
-failed, non-zero if it timed out). `--json` returns `{rc, output, timed_out}`.
+failed, non-zero if it timed out). `--json` returns
+`{rc, output, timed_out, login_required, message}`; a guest login prompt sets
+`login_required: true` and exits 2 without sending the command.
 
 Caveats worth knowing:
 
@@ -111,6 +114,64 @@ Caveats worth knowing:
   section. Without either, there is no text channel into the VM.
 - Output is a pty stream, so it is scrubbed of ANSI escapes and the echoed
   command line; it is not byte-exact for binary payloads.
+
+### Guest login prompt — stop and ask the user, never loop
+
+The PVE console is the guest's console, not a host shell. An LXC's default
+`cmode=tty` attaches the container's tty1/getty, and a QEMU serial console can
+also show a login prompt. With `cmode=tty`, `pve_console.py exec` cannot run a
+command until someone logs into the guest; sending commands at the login prompt
+just gets `Login incorrect` or a timeout.
+
+**The moment you see a login/password prompt, stop.** Signals are
+`login_required: true` from `pve_console.py`, output ending in `login:` /
+`Password:` / `Login incorrect`, or a timed-out command whose output is a
+login prompt. Do not retry the command, try variants, or guess/brute-force
+credentials; repeated attempts can lock the guest account and waste turns.
+
+Ask the user once (use `ask_user_question` when available) and wait. Explain
+the situation and offer these choices:
+
+1. **Provide guest login credentials.** Then run the same command with
+   `PVE_GUEST_USER` (user name; defaults to `root` when only a password is
+   given) and `PVE_GUEST_LOGIN_PASSWORD` set in the environment:
+
+   ```bash
+   PVE_GUEST_USER=root PVE_GUEST_LOGIN_PASSWORD='<from the user>' \
+     python3 scripts/pve_console.py exec 117 'uptime'
+   ```
+
+   Do not write the guest password into a file. The console script logs in
+   only when it actually sees a login prompt. These are **guest** credentials
+   and are different from the temporary PVE user (`PVE_USER`/`PVE_PASSWORD`).
+   If login fails once, report it and ask the user again; do not retry in a
+   loop.
+
+2. **The user logs in manually.** Let the user operate in the PVE Web UI
+   Console. Do not assume their login also logs in the agent's next
+   `pve_console.py` session. Stop automatic retries and wait for the user's
+   decision; if they want you to continue, use option 1 or 3.
+
+3. **Switch an LXC to console shell mode (only with explicit approval).**
+   Setting `cmode=shell` makes the PVE console attach directly to a root shell
+   in the container, without a guest login. This modifies the container
+   configuration — it needs `VM.Config.Options` (available at `manage` level) —
+   and normally needs a restart before it takes effect. Confirm with the user
+   first because it interrupts the container, and treat the resulting root
+   console as a security-sensitive change:
+
+   ```bash
+   python3 scripts/pve.py raw /nodes/<node>/lxc/<vmid>/config \
+     --method PUT --data 'cmode=shell'
+   python3 scripts/pve.py reboot <vmid>     # confirm the restart first
+   ```
+
+   Restore `cmode=tty` (and restart) when the task no longer needs it, or if
+   the user declines to keep shell mode. QEMU has no `cmode` equivalent; use
+   option 1 or 2 (or noVNC for a human) there.
+
+If the user says they will handle it themselves, stop and do not keep probing
+or retrying. Never start another attempt while the user's decision is pending.
 
 ### Protocol (if you need to reimplement it)
 
