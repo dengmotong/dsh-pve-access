@@ -5,7 +5,7 @@
  * lives in `lib/service.js`. This file only composes the Host contribution:
  * agent tools, exact authenticated browser routes, cleanup and the background
  * verifier. The administrator credential is never registered as a tool or
- * returned by a route; conversations receive only their own scoped API tokens.
+ * returned by a route; conversations receive only their own scoped, temporary PVE user credentials.
  */
 import { PveAccessError } from './lib/api.js'
 import { LEVELS, PveAccessService } from './lib/service.js'
@@ -21,8 +21,8 @@ const REQUEST_GUIDANCE = [
   'PVE access is brokered per conversation. When a task needs Proxmox VE, call `pve_access_request` with only the VM IDs and the minimum level the task requires.',
   'The request uses the native DSH approval prompt (Allow once / Reject). It interrupts the current turn and DSH can deliver it through its notification channels. An unanswered prompt stays pending until the user answers or stops the turn.',
   'The PVE button in the composer toolbar opens the floating PVE status and access panel; use it for manual grants, PVE status, active grants and connection settings.',
-  'After approval, use the returned `PVE_HOST`, `PVE_USER`, `PVE_PASSWORD`, `PVE_API_TOKEN` and `PVE_VERIFY` environment variables with the proxmox-vm-ops scripts. These tokens are VM-scoped and short-lived. Never reuse a token from another conversation, print it, or write it to a file.',
-  'PVE API tokens cannot access VM or node console endpoints (termproxy/VNC); those endpoints require user privileges and are not provided by this broker. Use the REST API channel of proxmox-vm-ops.',
+  'After approval, use the returned `PVE_HOST`, `PVE_USER`, `PVE_PASSWORD` and `PVE_VERIFY` environment variables with the proxmox-vm-ops scripts. They identify a temporary PVE user scoped to the approved VMs and expiry. Never reuse credentials from another conversation, print them, or write them to a file.',
+  'At `manage` level the temporary PVE user includes `VM.Console`, so `pve_console.py` can use termproxy/VNC for console work. `read` and `operate` levels are REST-only. Node-level management is not included.',
   'Use `pve_access_status` to see the active grants of this conversation, `pve_access_env` to retrieve their credentials again, and `pve_access_release` to revoke one when finished.',
 ].join('\n')
 
@@ -36,8 +36,8 @@ function buildApprovalDisplayReason(request) {
   const host = request.host || 'PVE'
   const reason = request.reason.length > 160 ? `${request.reason.slice(0, 157)}…` : request.reason
   return {
-    zh: `允许此对话获取 PVE 访问令牌：${host} / 虚拟机/容器 ${vmids}（${LEVEL_TITLE.zh[request.level] ?? request.level}，${request.minutes} 分钟）？原因：${reason}`,
-    en: `Issue a PVE access token to this conversation for guest(s) ${vmids} on ${host} (${LEVEL_TITLE.en[request.level] ?? request.level}, ${request.minutes} min)? Reason: ${reason}`,
+    zh: `允许此对话获取 PVE 临时访问凭据：${host} / 虚拟机/容器 ${vmids}（${LEVEL_TITLE.zh[request.level] ?? request.level}，${request.minutes} 分钟）？原因：${reason}`,
+    en: `Issue temporary PVE access credentials to this conversation for guest(s) ${vmids} on ${host} (${LEVEL_TITLE.en[request.level] ?? request.level}, ${request.minutes} min)? Reason: ${reason}`,
   }
 }
 
@@ -209,7 +209,6 @@ function exportLines(env) {
     `export PVE_HOST='${env.PVE_HOST}'`,
     `export PVE_USER='${env.PVE_USER}'`,
     `export PVE_PASSWORD='${env.PVE_PASSWORD}'`,
-    `export PVE_API_TOKEN='${env.PVE_API_TOKEN}'`,
     `export PVE_VERIFY='${env.PVE_VERIFY}'`,
   ].join('\n')
 }
@@ -231,7 +230,7 @@ function renderRequestResult(value) {
       `Grant id: ${grant.id ?? '?'}`,
       'Temporary credentials for this task (do not write them to files):',
       exportLines(env),
-      'PVE API tokens cannot access console endpoints; use the REST API commands of proxmox-vm-ops.',
+      'Use the REST API commands of proxmox-vm-ops, and pve_console.py for console access at manage level.',
     ].join('\n'),
   }]
 }
@@ -258,7 +257,7 @@ function renderStatus(value) {
   } else {
     lines.push(`Grants for this conversation (${grants.length}):`)
     for (const grant of grants) {
-      lines.push(`- ${grant.id}: VM(s) ${grant.vmids.join(', ')} (${grant.level}, ${grant.status}) until ${new Date(grant.expiresAt).toISOString()}${grant.tokenId ? `, token ${grant.tokenId}` : ''}`)
+      lines.push(`- ${grant.id}: VM(s) ${grant.vmids.join(', ')} (${grant.level}, ${grant.status}) until ${new Date(grant.expiresAt).toISOString()}${grant.userId ? `, user ${grant.userId}` : ''}`)
     }
   }
   return [{ type: 'text', text: lines.join('\n') }]
@@ -281,7 +280,7 @@ function renderEnv(value) {
 export function makeTools(service, approval) {
   const requestTool = {
     name: 'pve_access_request',
-    description: 'Ask the user to approve temporary, VM-scoped Proxmox VE API access for this conversation through the native DSH approval prompt. The prompt interrupts the current turn and can be answered from the conversation or through DSH notifications. On approval returns short-lived token credentials and their environment variables. Use the REST API channel of proxmox-vm-ops; PVE API tokens cannot access console endpoints.',
+    description: 'Ask the user to approve temporary, VM-scoped Proxmox VE access for this conversation through the native DSH approval prompt. The prompt interrupts the current turn and can be answered from the conversation or through DSH notifications. On approval returns a short-lived temporary PVE user, its password and environment variables. The manage level includes console access through the proxmox-vm-ops scripts.',
     parameters: {
       type: 'object',
       properties: {
@@ -461,7 +460,7 @@ export function makeTools(service, approval) {
 
   const statusTool = {
     name: 'pve_access_status',
-    description: "Show this conversation's Proxmox VE access grants and pending requests. Does not expose token secrets.",
+    description: "Show this conversation's Proxmox VE access grants and pending requests. Does not expose credentials.",
     parameters: {
       type: 'object',
       properties: {},
@@ -483,7 +482,7 @@ export function makeTools(service, approval) {
 
   const envTool = {
     name: 'pve_access_env',
-    description: 'Return the PVE environment variables for this conversation\'s active grants, verifying their current PVE permissions first. Use when the credentials are needed again after approval. The secrets are short-lived and scoped to this conversation.',
+    description: 'Return the PVE environment variables for this conversation\'s active grants, verifying their current PVE permissions first. Use when the credentials are needed again after approval. The temporary user passwords are short-lived and scoped to this conversation.',
     parameters: {
       type: 'object',
       properties: {
@@ -528,7 +527,7 @@ export function makeTools(service, approval) {
 
   const releaseTool = {
     name: 'pve_access_release',
-    description: "Revoke one of this conversation's PVE access grants when the task no longer needs it. Removes the token secret locally immediately and deletes the token and ACLs on PVE; if PVE is unreachable, removal is retried by the plugin.",
+    description: "Revoke one of this conversation's PVE access grants when the task no longer needs it. Removes the local password immediately and deletes the temporary PVE user and its ACLs; if PVE is unreachable, removal is retried by the plugin.",
     parameters: {
       type: 'object',
       properties: {
@@ -550,7 +549,7 @@ export function makeTools(service, approval) {
       render(_args, value) {
         const grant = value?.grant ?? {}
         if (grant.status === 'revoking') {
-          return [{ type: 'text', text: `Grant ${grant.id ?? '?'} is being revoked. Its local secret is gone; PVE cleanup is pending and will be retried.` }]
+          return [{ type: 'text', text: `Grant ${grant.id ?? '?'} is being revoked. Its local credentials are gone; PVE user cleanup is pending and will be retried.` }]
         }
         return [{ type: 'text', text: `Grant ${grant.id ?? '?'} is ${grant.status ?? 'revoked'} for VM(s) ${Array.isArray(grant.vmids) ? grant.vmids.join(', ') : '?'}.` }]
       },
@@ -587,7 +586,7 @@ export function apply(ctx) {
     ctx.effect(() => ctx.tools.register(tool))
   }
   // Ship the matching proxmox-vm-ops skill with the plugin so a fresh install
-  // can use the issued token environment variables without a manual skill copy.
+  // can use the issued temporary user credentials without a manual skill copy.
   ctx.inject(['skills'], (scoped) => {
     scoped.effect(() => registerBundledSkill(scoped, ctx.logger ?? console))
   })

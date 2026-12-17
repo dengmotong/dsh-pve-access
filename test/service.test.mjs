@@ -55,7 +55,6 @@ async function setup() {
     port: server.port,
     user: 'root@pam',
     password: 'admin-secret',
-    tokenUser: 'dsh-access@pve',
     verifyTls: false,
   })
   return {
@@ -71,6 +70,13 @@ async function setup() {
   }
 }
 
+function userAcls(server, userid) {
+  return server.state.acls
+    .filter((entry) => entry.type === 'user' && entry.ugid === userid)
+    .map((entry) => `${entry.path}:${entry.roleid}`)
+    .sort()
+}
+
 function tokenAcls(server, full) {
   return server.state.acls
     .filter((entry) => entry.type === 'token' && entry.ugid === full)
@@ -78,22 +84,21 @@ function tokenAcls(server, full) {
     .sort()
 }
 
-function baseAcls(server, userid) {
-  return server.state.acls
-    .filter((entry) => entry.type === 'user' && entry.ugid === userid)
-    .map((entry) => `${entry.path}:${entry.roleid}`)
-    .sort()
+function tokensFor(server, userid) {
+  return [...server.state.tokens.values()].filter((token) => token.userid === userid)
 }
 
 function audits(service, event) {
   return service.getAudit({ limit: 500 }).then((result) => result.entries.filter((entry) => entry.event === event))
 }
 
-test('connection, inventory, scoped grant, environment, isolation and audit', async () => {
+test('connection, inventory, scoped temporary-user grant, environment, isolation and audit', async () => {
   const env = await setup()
   try {
     const { service, server, credentials } = env
-    assert.equal((await service.getConnectionInfo()).configured, true)
+    const connection = await service.getConnectionInfo()
+    assert.equal(connection.configured, true)
+    assert.equal('tokenUser' in connection, false)
 
     const inventory = await service.getInventory()
     assert.equal(inventory.version, '8.4.21')
@@ -118,36 +123,37 @@ test('connection, inventory, scoped grant, environment, isolation and audit', as
     assert.equal(grant.status, 'active')
     assert.equal(grant.role, 'DSHPVE_Read')
     assert.equal(grant.vmids.length, 1)
+    assert.match(grant.userId, /^dsh-[a-f0-9]{16}@pve$/)
 
     assert.equal(server.state.roles.get('DSHPVE_Read').privs, 'VM.Audit')
     assert.equal(
       server.state.roles.get('DSHPVE_Operate').privs,
       'VM.Audit,VM.PowerMgmt,VM.Snapshot,VM.Snapshot.Rollback',
     )
-    const account = server.state.users.get('dsh-access@pve')
+    const account = server.state.users.get(grant.userId)
     assert.ok(account)
     assert.deepEqual(account.groups, [])
-    assert.equal(account.password.length, 64)
-
-    const full = server.tokenFull('dsh-access@pve', grant.tokenId)
-    const token = server.state.tokens.get(full)
-    assert.ok(token)
-    assert.equal(token.privsep, true)
-    assert.equal(token.expire, Math.floor(grant.expiresAt / 1000))
-    assert.deepEqual(baseAcls(server, 'dsh-access@pve'), ['/vms/101:DSHPVE_Read'])
-    assert.deepEqual(tokenAcls(server, full), ['/vms/101:DSHPVE_Read'])
+    assert.match(account.password, /^[A-Za-z0-9_-]{32}$/)
+    assert.equal(account.enable, 1)
+    assert.equal(account.expire, Math.ceil(grant.expiresAt / 1000))
+    assert.match(account.comment, /DeepSeek Harness PVE access/u)
+    assert.equal(tokensFor(server, grant.userId).length, 0, 'no API token is created for the grant user')
+    assert.deepEqual(userAcls(server, grant.userId), ['/vms/101:DSHPVE_Read'])
+    assert.equal(server.state.users.has('dsh-access@pve'), false, 'no shared service account is created')
 
     const record = await credentials.readRecord(`pve-access/grant-${grant.id}`)
     assert.equal(record.kind, 'api-key')
-    assert.equal(record.env.user, full)
+    assert.equal(record.key, account.password)
+    assert.equal(record.env.user, grant.userId)
 
     const envResult = await service.getGrantEnv({ sessionId: 'session-a', grantId: grant.id })
     assert.equal(envResult.grants.length, 1)
     const variables = envResult.grants[0].env
-    assert.equal(variables.PVE_USER, full)
+    assert.equal(variables.PVE_USER, grant.userId)
     assert.equal(variables.PVE_HOST, `https://127.0.0.1:${server.port}`)
-    assert.equal(variables.PVE_API_TOKEN, `${full}=${record.key}`)
+    assert.equal(variables.PVE_PASSWORD, record.key)
     assert.equal(variables.PVE_VERIFY, '0')
+    assert.equal('PVE_API_TOKEN' in variables, false)
 
     await assert.rejects(
       service.getGrantEnv({ sessionId: 'session-b', grantId: grant.id }),
@@ -224,7 +230,7 @@ test('pending requests wait for a decision, approve, deny and cancel settle exac
   }
 })
 
-test('revocation removes the token, both ACL sets and the local secret', async () => {
+test('revocation deletes the temporary user, its ACLs and the local password', async () => {
   const env = await setup()
   try {
     const { service, server, credentials } = env
@@ -235,18 +241,16 @@ test('revocation removes the token, both ACL sets and the local secret', async (
       minutes: 10,
       reason: 'temporary',
     })
-    const full = server.tokenFull('dsh-access@pve', grant.tokenId)
-    assert.equal(server.state.tokens.has(full), true)
-    assert.deepEqual(baseAcls(server, 'dsh-access@pve'), [
+    assert.equal(server.state.users.has(grant.userId), true)
+    assert.deepEqual(userAcls(server, grant.userId), [
       '/vms/101:DSHPVE_Operate',
       '/vms/102:DSHPVE_Operate',
     ])
 
     const revoked = await service.revokeGrant(grant.id, { reason: 'user', actor: 'user' })
     assert.equal(revoked.grant.status, 'revoked')
-    assert.equal(server.state.tokens.has(full), false)
-    assert.deepEqual(tokenAcls(server, full), [])
-    assert.deepEqual(baseAcls(server, 'dsh-access@pve'), [])
+    assert.equal(server.state.users.has(grant.userId), false)
+    assert.deepEqual(userAcls(server, grant.userId), [])
     assert.equal(await credentials.readRecord(`pve-access/grant-${grant.id}`), undefined)
     assert.equal((await service.getState({ sessionId: 'session-revoke' })).grants[0].status, 'revoked')
     assert.equal((await audits(service, 'grant.revoked')).length, 1)
@@ -255,19 +259,18 @@ test('revocation removes the token, both ACL sets and the local secret', async (
   }
 })
 
-test('a tampered token ACL role is detected and the grant is revoked', async () => {
+test('a tampered temporary-user ACL role is detected and the grant is revoked', async () => {
   const env = await setup()
   try {
     const { service, server } = env
     const { grant } = await service.issueManualGrant({
-      sessionId: 'session-tamper-token',
+      sessionId: 'session-tamper-user',
       vmids: [101],
       level: 'read',
       minutes: 30,
       reason: 'inspect',
     })
-    const full = server.tokenFull('dsh-access@pve', grant.tokenId)
-    const entry = server.state.acls.find((item) => item.type === 'token' && item.ugid === full)
+    const entry = server.state.acls.find((item) => item.type === 'user' && item.ugid === grant.userId)
     assert.ok(entry)
     entry.roleid = 'PVEVMAdmin'
 
@@ -275,12 +278,12 @@ test('a tampered token ACL role is detected and the grant is revoked', async () 
     assert.equal(result.results.length, 1)
     assert.equal(result.results[0].ok, false)
     assert.ok(result.results[0].violations.includes('acl-escape'))
+    assert.ok(result.results[0].violations.includes('acl-missing'))
 
-    const after = await service.getState({ sessionId: 'session-tamper-token' })
+    const after = await service.getState({ sessionId: 'session-tamper-user' })
     assert.equal(after.grants[0].status, 'revoked')
-    assert.equal(server.state.tokens.has(full), false)
-    assert.deepEqual(tokenAcls(server, full), [])
-    assert.deepEqual(baseAcls(server, 'dsh-access@pve'), [])
+    assert.equal(server.state.users.has(grant.userId), false)
+    assert.deepEqual(userAcls(server, grant.userId), [])
     const violation = await audits(service, 'grant.violation')
     assert.equal(violation.length, 1)
     assert.equal(violation[0].severity, 'critical')
@@ -289,31 +292,30 @@ test('a tampered token ACL role is detected and the grant is revoked', async () 
   }
 })
 
-test('a token without privilege separation is revoked even when effective permissions currently match', async () => {
+test('a temporary user in a group is detected and revoked', async () => {
   const env = await setup()
   try {
     const { service, server } = env
     const { grant } = await service.issueManualGrant({
-      sessionId: 'session-privsep',
+      sessionId: 'session-groups',
       vmids: [101],
       level: 'read',
       minutes: 30,
       reason: 'inspect',
     })
-    const full = server.tokenFull('dsh-access@pve', grant.tokenId)
-    server.state.tokens.get(full).privsep = false
+    server.state.users.get(grant.userId).groups = ['unexpected-group']
 
     const result = await service.verifyNow({ grantId: grant.id })
     assert.equal(result.results[0].ok, false)
-    assert.ok(result.results[0].violations.includes('token-privsep-disabled'))
-    assert.equal((await service.getState({ sessionId: 'session-privsep' })).grants[0].status, 'revoked')
-    assert.equal(server.state.tokens.has(full), false)
+    assert.ok(result.results[0].violations.includes('user-groups'))
+    assert.equal((await service.getState({ sessionId: 'session-groups' })).grants[0].status, 'revoked')
+    assert.equal(server.state.users.has(grant.userId), false)
   } finally {
     await env.cleanup()
   }
 })
 
-test('role privilege drift is detected even though PVE reports the same role to user and token', async () => {
+test('role privilege drift is detected even though PVE reports the same role to the user', async () => {
   const env = await setup()
   try {
     const { service, server } = env
@@ -331,66 +333,48 @@ test('role privilege drift is detected even though PVE reports the same role to 
     assert.ok(result.results[0].violations.includes('role-privilege-drift'))
     assert.ok(result.results[0].violations.includes('privilege-extra'))
     assert.equal((await service.getState({ sessionId: 'session-role' })).grants[0].status, 'revoked')
-    assert.deepEqual(baseAcls(server, 'dsh-access@pve'), [])
+    assert.equal(server.state.users.has(grant.userId), false)
+    assert.deepEqual(userAcls(server, grant.userId), [])
   } finally {
     await env.cleanup()
   }
 })
 
-test('service-account drift revokes every grant and neutralises the account', async () => {
+test('disabled, missing and externally revoked grant users are detected', async () => {
   const env = await setup()
   try {
     const { service, server } = env
     const first = await service.issueManualGrant({
-      sessionId: 'session-drift-a',
+      sessionId: 'session-disabled',
       vmids: [101],
       level: 'read',
       minutes: 30,
-      reason: 'read',
+      reason: 'inspect',
     })
+    server.state.users.get(first.grant.userId).enable = 0
+    const disabled = await service.verifyNow({ grantId: first.grant.id })
+    assert.equal(disabled.results[0].ok, false)
+    assert.ok(disabled.results[0].violations.includes('user-disabled'))
+    assert.equal(server.state.users.has(first.grant.userId), false)
+
     const second = await service.issueManualGrant({
-      sessionId: 'session-drift-b',
+      sessionId: 'session-missing',
       vmids: [102],
-      level: 'operate',
+      level: 'read',
       minutes: 30,
-      reason: 'operate',
+      reason: 'inspect',
     })
-    const fullFirst = server.tokenFull('dsh-access@pve', first.grant.tokenId)
-    const fullSecond = server.tokenFull('dsh-access@pve', second.grant.tokenId)
-    assert.equal(server.state.tokens.has(fullFirst), true)
-    assert.equal(server.state.tokens.has(fullSecond), true)
-
-    // A manual grant to the service account that the plugin never requested.
-    server.state.acls.push({
-      type: 'user',
-      ugid: 'dsh-access@pve',
-      path: '/vms/102',
-      roleid: 'PVEVMAdmin',
-      propagate: 1,
-    })
-
-    const result = await service.verifyNow({ grantId: first.grant.id })
-    assert.equal(result.results[0].ok, false)
-    assert.ok(result.results[0].violations.includes('account-acl-escape'))
-
-    const stateA = await service.getState({ sessionId: 'session-drift-a' })
-    const stateB = await service.getState({ sessionId: 'session-drift-b' })
-    assert.equal(stateA.grants[0].status, 'revoked')
-    assert.equal(stateB.grants[0].status, 'revoked')
-    assert.equal(server.state.tokens.has(fullFirst), false)
-    assert.equal(server.state.tokens.has(fullSecond), false)
-    assert.deepEqual(baseAcls(server, 'dsh-access@pve'), [])
-    assert.deepEqual(server.state.users.get('dsh-access@pve').groups, [])
-    const neutralized = await audits(service, 'account.neutralized')
-    assert.equal(neutralized.length, 1)
-    const violation = await audits(service, 'account.violation')
-    assert.equal(violation[0].severity, 'critical')
+    server.state.users.delete(second.grant.userId)
+    const missing = await service.verifyNow({ grantId: second.grant.id })
+    assert.equal(missing.results[0].ok, false)
+    assert.ok(missing.results[0].violations.includes('user-missing'))
+    assert.deepEqual(userAcls(server, second.grant.userId), [])
   } finally {
     await env.cleanup()
   }
 })
 
-test('an unknown service-account token is detected and blocks further issuance', async () => {
+test('an unexpected API token on a temporary user is detected and removed', async () => {
   const env = await setup()
   try {
     const { service, server } = env
@@ -401,30 +385,30 @@ test('an unknown service-account token is detected and blocks further issuance',
       minutes: 30,
       reason: 'inspect',
     })
-    server.state.tokens.set('dsh-access@pve!rogue', {
-      userid: 'dsh-access@pve',
+    const full = `${grant.userId}!rogue`
+    server.state.tokens.set(full, {
+      userid: grant.userId,
       tokenid: 'rogue',
       secret: 'rogue-secret',
       privsep: true,
       expire: Math.floor(Date.now() / 1000) + 3600,
       comment: 'not created by the plugin',
     })
+    server.state.acls.push({
+      type: 'token',
+      ugid: full,
+      path: '/vms/101',
+      roleid: 'DSHPVE_Read',
+      propagate: 1,
+    })
 
     const result = await service.verifyNow({ grantId: grant.id })
     assert.equal(result.results[0].ok, false)
-    assert.ok(result.results[0].violations.includes('account-unknown-token'))
-    assert.equal((await service.getState({ sessionId: 'session-unknown' })).grants[0].status, 'revoked')
-
-    await assert.rejects(
-      service.issueManualGrant({
-        sessionId: 'session-unknown',
-        vmids: [101],
-        level: 'read',
-        minutes: 5,
-        reason: 'blocked while the rogue token exists',
-      }),
-      /not created by this plugin/,
-    )
+    assert.ok(result.results[0].violations.includes('user-unknown-token'))
+    assert.ok(result.results[0].violations.includes('user-token-acl'))
+    assert.equal(server.state.users.has(grant.userId), false)
+    assert.equal(server.state.tokens.has(full), false)
+    assert.deepEqual(tokenAcls(server, full), [])
   } finally {
     await env.cleanup()
   }
@@ -432,6 +416,7 @@ test('an unknown service-account token is detected and blocks further issuance',
 
 test('connection changes are guarded while grants exist, and disconnect cleans up', async () => {
   const env = await setup()
+  const other = await createMockPve()
   try {
     const { service, server } = env
     const { grant } = await service.issueManualGrant({
@@ -444,10 +429,9 @@ test('connection changes are guarded while grants exist, and disconnect cleans u
     await assert.rejects(
       service.saveConnection({
         host: '127.0.0.1',
-        port: server.port,
+        port: other.port,
         user: 'root@pam',
         password: 'admin-secret',
-        tokenUser: 'other-access@pve',
         verifyTls: false,
       }),
       /Revoke all active grants/,
@@ -455,45 +439,34 @@ test('connection changes are guarded while grants exist, and disconnect cleans u
     const revoked = await service.revokeAllGrants({ reason: 'user', actor: 'user' })
     assert.equal(revoked.count, 1)
     assert.equal(revoked.pending, 0)
+    assert.equal(server.state.users.has(grant.userId), false)
     assert.equal(
       (await service.getState({ sessionId: 'session-connection' })).grants.find((item) => item.id === grant.id).status,
       'revoked',
     )
 
-    await service.saveConnection({
-      host: '127.0.0.1',
-      port: server.port,
-      user: 'root@pam',
-      password: 'admin-secret',
-      tokenUser: 'other-access@pve',
-      verifyTls: false,
+    const { grant: second } = await service.issueManualGrant({
+      sessionId: 'session-remove',
+      vmids: [102],
+      level: 'operate',
+      minutes: 30,
+      reason: 'remove with connection',
     })
-    assert.equal((await service.getConnectionInfo()).tokenUser, 'other-access@pve')
-
     await service.removeConnection()
+    assert.equal(server.state.users.has(second.userId), false)
     assert.equal((await service.getConnectionInfo()).configured, false)
     await assert.rejects(service.getInventory(), /not configured/)
-  } finally {
-    await env.cleanup()
-  }
-})
 
-test('the administrator account cannot be used as the service account', async () => {
-  const env = await setup()
-  try {
-    const { service, server } = env
-    await assert.rejects(
-      service.saveConnection({
-        host: '127.0.0.1',
-        port: server.port,
-        user: 'root@pam',
-        password: 'admin-secret',
-        tokenUser: 'root@pam',
-        verifyTls: false,
-      }),
-      /pve realm|dedicated account/,
-    )
+    await service.saveConnection({
+      host: '127.0.0.1',
+      port: other.port,
+      user: 'root@pam',
+      password: 'admin-secret',
+      verifyTls: false,
+    })
+    assert.equal((await service.getConnectionInfo()).port, other.port)
   } finally {
+    await other.close()
     await env.cleanup()
   }
 })
@@ -501,7 +474,7 @@ test('the administrator account cannot be used as the service account', async ()
 test('a pending request is bound to its target connection and to its conversation', async () => {
   const env = await setup()
   try {
-    const { service, server, credentials } = env
+    const { service, credentials } = env
     const created = await service.createPendingRequest({
       sessionId: 'session-target-a',
       vmids: [101],
@@ -510,7 +483,7 @@ test('a pending request is bound to its target connection and to its conversatio
       reason: 'bound request',
     })
     assert.equal(created.request.host, '127.0.0.1')
-    assert.equal(created.request.tokenUser, 'dsh-access@pve')
+    assert.equal(created.request.tokenUser, undefined)
 
     await assert.rejects(
       service.approveRequest(created.request.id, { sessionId: 'session-target-b' }),
@@ -547,8 +520,9 @@ test('a pending request is bound to its target connection and to its conversatio
 
 test('connection target changes are blocked while requests are pending, and disconnect cancels them', async () => {
   const env = await setup()
+  const other = await createMockPve()
   try {
-    const { service, server, credentials } = env
+    const { service, credentials } = env
     const created = await service.createPendingRequest({
       sessionId: 'session-pending-target',
       vmids: [101],
@@ -559,10 +533,9 @@ test('connection target changes are blocked while requests are pending, and disc
     await assert.rejects(
       service.saveConnection({
         host: '127.0.0.1',
-        port: server.port,
+        port: other.port,
         user: 'root@pam',
         password: 'admin-secret',
-        tokenUser: 'other-access@pve',
         verifyTls: false,
       }),
       /pending PVE access requests/,
@@ -574,6 +547,7 @@ test('connection target changes are blocked while requests are pending, and disc
     assert.equal(await credentials.readRecord('pve-access/connection'), undefined)
     assert.equal((await audits(service, 'request.cancelled')).length, 1)
   } finally {
+    await other.close()
     await env.cleanup()
   }
 })
@@ -603,14 +577,17 @@ test('agent requests use the native DSH approval prompt and keep the broker audi
       reason: 'native approval test',
     }, exec)
     assert.equal(result.approved, true)
-    assert.ok(result.env.PVE_API_TOKEN)
+    assert.ok(result.env.PVE_PASSWORD)
+    assert.equal('PVE_API_TOKEN' in result.env, false)
+    assert.equal(result.env.PVE_USER, result.grant.userId)
+    assert.equal(server.state.users.has(result.grant.userId), true)
     assert.equal(approvalRequest.agent, exec.agent)
     assert.equal(approvalRequest.toolName, 'pve_access_request')
     assert.equal(approvalRequest.callId, 'call-native-1')
     assert.match(approvalRequest.displayReason.zh, /101/)
     assert.match(approvalRequest.displayReason.en, /101/)
     assert.match(approvalRequest.displayReason.zh, /5/)
-    assert.ok(server.state.tokens.has(`dsh-access@pve!${result.grant.tokenId}`))
+    assert.equal(approvalRequest.reason.includes('API token'), false)
 
     const audit = await service.getAudit({ limit: 500 })
     assert.ok(audit.entries.some((entry) =>
@@ -618,7 +595,7 @@ test('agent requests use the native DSH approval prompt and keep the broker audi
     assert.ok(audit.entries.some((entry) =>
       entry.event === 'request.approved' && entry.requestId === 'call-native-1'))
     assert.ok(audit.entries.some((entry) =>
-      entry.event === 'grant.created' && entry.requestId === 'call-native-1'))
+      entry.event === 'grant.created' && entry.requestId === 'call-native-1' && entry.userId === result.grant.userId))
 
     const deniedTools = makeTools(service, { async request() { return 'rejected' } })
     const deniedTool = deniedTools.find((tool) => tool.name === 'pve_access_request')
@@ -681,6 +658,132 @@ test('an externally cancelled pending request withdraws the native approval prom
     const audit = await service.getAudit({ limit: 500 })
     assert.ok(audit.entries.some((entry) =>
       entry.event === 'request.cancelled' && entry.requestId === 'call-native-3'))
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('a version 1 token state is migrated and its legacy service account is neutralised', async () => {
+  const server = await createMockPve()
+  const credentials = createCredentials()
+  const dataDir = await fs.mkdtemp(join(tmpdir(), 'dsh-pve-access-legacy-'))
+  try {
+    const legacyUser = 'dsh-access@pve'
+    server.state.users.set(legacyUser, {
+      userid: legacyUser,
+      password: 'legacy-password',
+      groups: ['legacy-group'],
+      enable: 1,
+      expire: 0,
+      comment: 'Managed by DeepSeek Harness PVE access.',
+    })
+    const full = server.tokenFull(legacyUser, 'dsh-0123456789abcdef')
+    server.state.tokens.set(full, {
+      userid: legacyUser,
+      tokenid: 'dsh-0123456789abcdef',
+      secret: 'legacy-secret',
+      privsep: true,
+      expire: 0,
+      comment: 'DeepSeek Harness grant 0123456789abcdef',
+    })
+    server.state.acls.push(
+      { type: 'user', ugid: legacyUser, path: '/vms/101', roleid: 'DSHPVE_Read', propagate: 1 },
+      { type: 'token', ugid: full, path: '/vms/101', roleid: 'DSHPVE_Read', propagate: 1 },
+    )
+    credentials.records.set('pve-access/connection', {
+      kind: 'api-key',
+      key: 'admin-secret',
+      env: {
+        host: '127.0.0.1',
+        port: String(server.port),
+        user: 'root@pam',
+        tokenUser: legacyUser,
+        verifyTls: '0',
+      },
+    })
+    credentials.records.set('pve-access/grant-0123456789abcdef', {
+      kind: 'api-key',
+      key: 'legacy-secret',
+      env: { host: '127.0.0.1', port: String(server.port), user: full, verifyTls: '0' },
+    })
+    await fs.writeFile(join(dataDir, 'state.json'), JSON.stringify({
+      version: 1,
+      settings: { maxGrantMinutes: 120, approvalTimeoutSeconds: 600, verifyIntervalSeconds: 60 },
+      grants: [{
+        id: '0123456789abcdef',
+        sessionId: 'legacy-session',
+        vmids: [101],
+        level: 'read',
+        role: 'DSHPVE_Read',
+        minutes: 30,
+        reason: 'legacy',
+        createdAt: Date.now() - 60_000,
+        expiresAt: Date.now() + 60_000,
+        status: 'active',
+        tokenUser: legacyUser,
+        tokenId: 'dsh-0123456789abcdef',
+        host: '127.0.0.1',
+        port: server.port,
+        verifyTls: false,
+      }],
+    }))
+    const service = new PveAccessService({
+      credentials,
+      dataDir,
+      logger: { warn() {}, error() {}, info() {} },
+    })
+    try {
+      await service.ready
+      const migrated = JSON.parse(await fs.readFile(join(dataDir, 'state.json'), 'utf8'))
+      assert.equal(migrated.version, 2)
+      assert.equal(migrated.grants.length, 0)
+      assert.equal(migrated.legacy.length, 1)
+      assert.equal((await service.getState({ sessionId: 'legacy-session' })).grants.length, 0)
+
+      await service.tick()
+      const cleaned = JSON.parse(await fs.readFile(join(dataDir, 'state.json'), 'utf8'))
+      assert.equal(cleaned.legacy.length, 0)
+      assert.deepEqual(
+        server.state.acls.filter((entry) => entry.ugid === legacyUser || entry.ugid === full),
+        [],
+      )
+      assert.equal(server.state.tokens.has(full), false)
+      assert.equal(server.state.users.has(legacyUser), false)
+      assert.equal(credentials.records.get('pve-access/connection').env.tokenUser, undefined)
+      assert.equal(credentials.records.has('pve-access/grant-0123456789abcdef'), false)
+    } finally {
+      service.dispose()
+    }
+  } finally {
+    await server.close()
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('the orphan sweep removes a marked temporary user with no live grant', async () => {
+  const env = await setup()
+  try {
+    const { service, server } = env
+    const orphan = 'dsh-0123456789abcdef@pve'
+    server.state.users.set(orphan, {
+      userid: orphan,
+      password: 'orphan-password',
+      groups: [],
+      enable: 1,
+      expire: 0,
+      comment: 'Managed by DeepSeek Harness PVE access; grant 0123456789abcdef; temporary user for one conversation.',
+    })
+    server.state.acls.push({
+      type: 'user',
+      ugid: orphan,
+      path: '/vms/101',
+      roleid: 'DSHPVE_Read',
+      propagate: 1,
+    })
+    await service.tick()
+    assert.equal(server.state.users.has(orphan), false)
+    assert.deepEqual(userAcls(server, orphan), [])
+    assert.equal((await audits(service, 'grant.orphan-removed')).length, 1)
   } finally {
     await env.cleanup()
   }

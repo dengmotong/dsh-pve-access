@@ -30,30 +30,25 @@ export PVE_NODE=pve                # optional; defaults to the first visible nod
 
 Never write credentials into files you commit.
 
-## Scoped API tokens from `dsh-pve-access`
+## Temporary PVE user from `dsh-pve-access`
 
 A conversation that the user approved in the `dsh-pve-access` plugin receives
-these environment variables. They identify a privilege-separated PVE API token
-scoped to the approved VM ids and permission level, with an expiry.
+these environment variables. They identify a temporary PVE user that exists
+only for this conversation's approved VM ids, permission level and expiry.
 
 ```bash
 export PVE_HOST=https://192.168.1.102:8006
-export PVE_USER='dsh-access@pve!dsh-1a2b3c4d'
-export PVE_PASSWORD='<token-secret>'
-export PVE_API_TOKEN='dsh-access@pve!dsh-1a2b3c4d=<token-secret>'
+export PVE_USER='dsh-1a2b3c4d5e6f7a8b@pve'
+export PVE_PASSWORD='<temporary-password>'
 export PVE_VERIFY=0
 ```
 
-`pve.py` detects the token-style user (or `PVE_API_TOKEN`) and authenticates
-with the `PVEAPIToken` header instead of requesting a ticket. Pass the values
-inline for the command that needs them; do not write them into workspace
-files.
-
-**Public API tokens cannot use the PVE console endpoints** (termproxy/VNC);
-PVE restricts those endpoints to user privileges. `pve_console.py` therefore
-refuses token authentication. Use `pve.py` for REST API work. If the task
-requires a shell inside a guest, ask the user for a user-based console
-credential; the access plugin does not provide one.
+Both `pve.py` and `pve_console.py` authenticate with the PVE user name and
+password, then use PVE's short-lived login ticket. At `manage` level the
+temporary user includes `VM.Console`, so `pve_console.py` can open termproxy/VNC
+consoles. The `read` and `operate` levels remain REST-only. Pass the values
+inline for the command that needs them; do not write them into workspace files.
+The account is deleted when the grant is revoked or expires.
 
 ## Guest inventory and lifecycle — `pve.py`
 

@@ -43,21 +43,19 @@ def client(args) -> pve.PVE:
     host = args.host or os.environ.get("PVE_HOST")
     user = args.user or os.environ.get("PVE_USER")
     password = args.password or os.environ.get("PVE_PASSWORD")
-    token = os.environ.get("PVE_API_TOKEN")
     if not host:
         raise SystemExit("set PVE_HOST (or pass --host)")
-    if token:
-        c = pve.PVE(host, user or "", password or "", api_token=token)
-    elif user and password:
-        c = pve.PVE(host, user, password)
-    else:
-        raise SystemExit("set PVE_HOST / PVE_USER / PVE_PASSWORD (or --host/--user/--password)")
-    if getattr(c, "api_token", None) is not None:
+    if not user or not password:
         raise SystemExit(
-            "PVE API tokens cannot access the VM/CT console endpoints (termproxy): "
-            "PVE restricts those endpoints to user privileges. Use pve.py for REST API "
-            "operations, or supply a PVE user password for a console session."
+            "PVE console requires user credentials: set PVE_HOST / PVE_USER / PVE_PASSWORD "
+            "(or --host/--user/--password). API tokens cannot access VM/CT console endpoints."
         )
+    if "!" in user:
+        raise SystemExit(
+            "PVE console requires a PVE user account such as dsh-0123456789abcdef@pve, "
+            "not an API token identity (user@realm!token)."
+        )
+    c = pve.PVE(host, user, password)
     c.login()
     return c
 

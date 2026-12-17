@@ -152,6 +152,11 @@ export async function createMockPve() {
     return data
   }
 
+  function permissionsForAuth(auth) {
+    if (auth.kind === 'token') return permissionsForToken(auth.token)
+    return permissionsForUser(auth.userid)
+  }
+
   function authenticate(req) {
     const authorization = req.headers.authorization
     if (typeof authorization === 'string' && authorization.startsWith('PVEAPIToken=')) {
@@ -193,7 +198,13 @@ export async function createMockPve() {
         const username = form.get('username')
         const password = form.get('password')
         const user = username === undefined ? undefined : state.users.get(username)
-        if (user === undefined || user.password !== password) {
+        const nowSeconds = Math.floor(Date.now() / 1000)
+        if (
+          user === undefined
+          || user.password !== password
+          || Number(user.enable) === 0
+          || (Number(user.expire) > 0 && Number(user.expire) <= nowSeconds)
+        ) {
           response(res, 401, undefined, 'authentication failure')
           return
         }
@@ -234,10 +245,11 @@ export async function createMockPve() {
         return
       }
       if (segments[0] === 'cluster' && segments[1] === 'resources' && req.method === 'GET') {
-        if (auth.kind === 'token') {
-          const permissions = permissionsForToken(auth.token)
+        if (auth.userid !== 'root@pam') {
+          const permissions = permissionsForAuth(auth)
           response(res, 200, state.resources.filter((resource) =>
-            permissions.get(`/vms/${resource.vmid}`)?.has('VM.Audit')))
+            resource.type !== 'qemu' && resource.type !== 'lxc'
+            || permissions.get(`/vms/${resource.vmid}`)?.has('VM.Audit')))
         } else {
           response(res, 200, state.resources)
         }
@@ -258,8 +270,8 @@ export async function createMockPve() {
           response(res, 404, undefined, 'guest not found')
           return
         }
-        if (auth.kind === 'token') {
-          const permissions = permissionsForToken(auth.token)
+        if (auth.userid !== 'root@pam') {
+          const permissions = permissionsForAuth(auth)
           if (!permissions.get(`/vms/${vmid}`)?.has('VM.Audit')) {
             response(res, 403, undefined, 'Permission check failed (VM.Audit)')
             return
@@ -285,8 +297,8 @@ export async function createMockPve() {
           response(res, 404, undefined, 'guest not found')
           return
         }
-        if (auth.kind === 'token') {
-          const permissions = permissionsForToken(auth.token)
+        if (auth.userid !== 'root@pam') {
+          const permissions = permissionsForAuth(auth)
           if (!permissions.get(`/vms/${vmid}`)?.has('VM.Audit')) {
             response(res, 403, undefined, 'Permission check failed (VM.Audit)')
             return
@@ -377,6 +389,19 @@ export async function createMockPve() {
           if (form.has('enable')) user.enable = form.bool('enable') ? 1 : 0
           if (form.has('expire')) user.expire = form.int('expire') ?? 0
           if (form.has('comment')) user.comment = form.get('comment') ?? ''
+          response(res, 200, null)
+          return
+        }
+        if (segments.length === 3 && req.method === 'DELETE') {
+          const userid = segments[2]
+          if (!state.users.has(userid)) {
+            response(res, 404, undefined, 'user does not exist')
+            return
+          }
+          state.users.delete(userid)
+          for (const [full, token] of [...state.tokens]) {
+            if (token.userid === userid) state.tokens.delete(full)
+          }
           response(res, 200, null)
           return
         }

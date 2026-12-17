@@ -37,7 +37,7 @@ test('the bundled skill exposes its SKILL.md description and directory resource 
   assert.equal(skill.name, PROXMOX_SKILL_NAME)
   assert.match(skill.description, /Proxmox VE/)
   assert.doesNotMatch(skill.content, /^---/u, 'frontmatter must be stripped from the instruction body')
-  assert.match(skill.content, /Scoped API tokens from `dsh-pve-access`/u)
+  assert.match(skill.content, /Temporary PVE user from `dsh-pve-access`/u)
   assert.deepEqual(skill.resourceBase, { kind: 'directory', path: skillDir })
   assert.equal(skill.path, join(skillDir, 'SKILL.md'))
 })

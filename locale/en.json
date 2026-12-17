@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Proxmox VE access",
-    "description": "User-approved, per-conversation Proxmox VE access broker. Connect a PVE host and inspect node, guest and storage status under Settings → Proxmox VE access; click PVE in the chat composer toolbar to open a floating panel for status or manual grants. Agent access requests use the native DSH approval prompt, which interrupts the turn and connects to DSH notification channels. Conversations receive short-lived, privilege-separated API tokens scoped to exactly the granted VMs, and every issuance, use, revocation and permission check is recorded in a security audit. PVE API tokens cannot access VM or node console endpoints."
+    "description": "User-approved, per-conversation Proxmox VE access broker. Connect a PVE host and inspect node, guest and storage status under Settings → Proxmox VE access; click PVE in the chat composer toolbar to open a floating panel for status or manual grants. Agent access requests use the native DSH approval prompt, which interrupts the turn and connects to DSH notification channels. Each conversation receives a temporary PVE user with an expiry and ACLs scoped to exactly the granted VMs; the manage level includes console access, and every issuance, revocation and permission check is recorded in a security audit."
   }
 }

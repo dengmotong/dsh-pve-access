@@ -10,7 +10,7 @@
  *
  * Agent access requests use the native DSH approval prompt and are not answered
  * by this module. All state comes from the exact authenticated routes registered
- * by the Host half. Administrator and token secrets never reach this module.
+ * by the Host half. Administrator credentials and temporary user passwords never reach this module.
  */
 window.__ModuleLoader__.load({
   id: 'dsh-pve-access',
@@ -42,7 +42,7 @@ window.__ModuleLoader__.load({
       'dock.grantsTitle': '当前对话的授权',
       'dock.noGrants': '当前对话没有有效的授权。',
       'dock.recentTitle': '最近结束',
-      'dock.consoleNote': '提示：PVE API 令牌不能打开虚拟机/节点控制台；本插件只授予 REST API 权限。',
+      'dock.consoleNote': '提示：manage 级别包含 VM.Console，可用 pve_console.py 进入虚拟机/容器 console；read 和 operate 级别仅 REST API。',
       'dock.requestFor': '申请访问虚拟机 {vmids}',
       'dock.pendingTarget': '目标：{host}:{port}',
       'dock.reason': '原因',
@@ -55,10 +55,10 @@ window.__ModuleLoader__.load({
       'dock.denying': '正在拒绝…',
       'dock.deciding': '处理中…',
       'dock.revoke': '吊销',
-      'dock.revoking': '正在移除令牌…',
+      'dock.revoking': '正在移除临时用户…',
       'dock.revokePending': '本地已移除访问；PVE 侧清理待重试。',
       'dock.revokeConfirm': '吊销虚拟机 {vmids} 的 PVE 授权？',
-      'dock.granted': '已同意并签发访问令牌。',
+      'dock.granted': '已同意并签发临时访问凭据。',
       'dock.denied': '已拒绝该申请。',
       'dock.revoked': '已吊销授权。',
       'dock.actionFailed': '操作失败：{error}',
@@ -84,7 +84,7 @@ window.__ModuleLoader__.load({
       'tab.connection': '连接',
 
       'connection.title': 'PVE 连接',
-      'connection.intro': '管理员密码由 DSH 凭据服务保存，不写入插件配置。服务账号只拥有当前有效授权对应的 ACL；对话只会拿到按虚拟机限定的短期 API 令牌。',
+      'connection.intro': '管理员密码由 DSH 凭据服务保存，不写入插件配置。每个对话授权都会创建一个独立的临时 PVE 用户，并以目标虚拟机 ACL 限定权限；授权结束或吊销时会删除该用户。',
       'connection.host': '主机或 IP',
       'connection.hostPlaceholder': '例如 pve.example.com',
       'connection.port': '端口',
@@ -93,8 +93,6 @@ window.__ModuleLoader__.load({
       'connection.password': '管理员密码',
       'connection.passwordKeep': '留空则保留已保存的密码',
       'connection.passwordPlaceholder': 'PVE 密码',
-      'connection.tokenUser': '服务账号',
-      'connection.tokenUserHint': '专用的 pve 域账号，例如 dsh-access@pve。密码随机生成且不会被使用。',
       'connection.verifyTls': '校验 TLS 证书',
       'connection.verifyTlsHint': '仅在 PVE 使用自签证书时关闭。',
       'connection.adminHint': '管理员账号需要用户、角色和 ACL 管理权限（root@pam 或等价权限）。',
@@ -112,12 +110,12 @@ window.__ModuleLoader__.load({
       'connection.notConfigured': '尚未连接 PVE 主机。',
       'connection.storedError': '已保存的连接有错误：{error}',
       'connection.actionFailed': '连接操作失败：{error}',
-      'connection.activeGrantsError': '更改 PVE 主机、端口或服务账号前，请先吊销全部有效授权（设置页有“吊销全部授权”）。',
-      'connection.pendingRequestsError': '更改 PVE 主机、端口或服务账号前，请先处理或取消所有待审批的访问申请。',
-      'connection.targetRequestsError': '更改 PVE 主机、端口或服务账号前，请先吊销全部有效授权，并处理或取消所有待审批的访问申请。',
+      'connection.activeGrantsError': '更改 PVE 主机或端口前，请先吊销全部有效授权（设置页有“吊销全部授权”）。',
+      'connection.pendingRequestsError': '更改 PVE 主机或端口前，请先处理或取消所有待审批的访问申请。',
+      'connection.targetRequestsError': '更改 PVE 主机或端口前，请先吊销全部有效授权，并处理或取消所有待审批的访问申请。',
 
       'grant.title': '为当前对话授予访问',
-      'grant.intro': '当前对话会拿到仅限所选虚拟机和权限级别的独立 API 令牌；任务完成后请吊销。',
+      'grant.intro': '当前对话会拿到仅限所选虚拟机和权限级别的独立临时 PVE 用户；任务完成后请吊销，插件会删除该用户及其 ACL。',
       'grant.vmids': '虚拟机（勾选或手填 ID）',
       'grant.manualVmids': '其他虚拟机 ID（逗号分隔）',
       'grant.manualVmidsPlaceholder': '101, 102',
@@ -142,8 +140,8 @@ window.__ModuleLoader__.load({
       'grant.unnamed': '未命名',
 
       'settings.title': 'Proxmox VE 授权访问',
-      'settings.subtitle': '连接并查看 PVE 主机，管理按对话签发的 API 授权，并查看安全审计。对话永远拿不到管理员密码。',
-      'settings.tokensNote': 'PVE API 令牌可用于状态、配置、开关机和快照，但不能访问虚拟机或节点控制台端点。',
+      'settings.subtitle': '连接并查看 PVE 主机，管理按对话创建的临时用户授权，并查看安全审计。对话永远拿不到管理员密码。',
+      'settings.tokensNote': '每个授权创建一个仅限目标虚拟机的临时 PVE 用户；manage 级别包含 console，read/operate 级别仅提供 REST API 权限。',
       'settings.connectionTitle': '连接',
       'settings.statusTitle': 'PVE 状态',
       'settings.version': 'PVE {version}',
@@ -153,7 +151,7 @@ window.__ModuleLoader__.load({
       'settings.inventoryWarning': '清单读取警告：{error}',
       'settings.inventoryFailed': '无法读取清单：{error}',
       'settings.notConnected': '请先在上方连接 PVE 主机以查看清单。',
-      'settings.pendingRequests': '对话中还有 {count} 个待审批的 PVE 访问申请。更改主机、端口或服务账号前，请先在对应对话中处理或取消它们。',
+      'settings.pendingRequests': '对话中还有 {count} 个待审批的 PVE 访问申请。更改主机或端口前，请先在对应对话中处理或取消它们。',
       'settings.policyTitle': '授权策略',
       'settings.maxGrantMinutes': '最长授权分钟数',
       'settings.approvalTimeoutSeconds': '审批等待（秒）',
@@ -225,23 +223,23 @@ window.__ModuleLoader__.load({
       'audit.severity.info': '信息',
       'audit.severity.warn': '警告',
       'audit.severity.critical': '严重',
-      'audit.connection.saved': '已保存 PVE 连接（{host}，管理员 {user}，服务账号 {tokenUser}）。',
+      'audit.connection.saved': '已保存 PVE 连接（{host}，管理员 {user}）。',
       'audit.connection.removed': '已移除 PVE 连接（{host}）。',
       'audit.request.created': '申请 {requestId}：虚拟机 {vmids}，{level}，{minutes} 分钟。{reason}',
       'audit.request.approved': '已同意申请 {requestId}：虚拟机 {vmids}（{level}）。',
       'audit.request.denied': '已拒绝申请 {requestId}：虚拟机 {vmids}。',
       'audit.request.expired': '申请 {requestId}（虚拟机 {vmids}）已超时。',
       'audit.request.cancelled': '申请 {requestId}（虚拟机 {vmids}）已取消。',
-      'audit.request.failed': '申请 {requestId} 已同意，但签发令牌失败：{error}',
-      'audit.grant.created': '授权 {grantId}：虚拟机 {vmids}，级别 {level}，有效期至 {expires}；令牌 {tokenId}。',
+      'audit.request.failed': '申请 {requestId} 已同意，但创建临时 PVE 用户失败：{error}',
+      'audit.grant.created': '授权 {grantId}：虚拟机 {vmids}，级别 {level}，有效期至 {expires}；临时用户 {userId}。',
       'audit.grant.failed': '授权 {grantId} 失败：{error}',
       'audit.grant.revoking': '正在吊销授权 {grantId}：虚拟机 {vmids}（{reason}）。',
       'audit.grant.revoked': '已吊销授权 {grantId}：虚拟机 {vmids}（{reason}）。',
       'audit.grant.expired': '授权 {grantId}（虚拟机 {vmids}）已到期。',
       'audit.grant.revoke-failed': '无法完成授权 {grantId} 的吊销：{error}',
       'audit.grant.cleanup-failed': '安全：授权 {grantId} 失败后的清理也失败：{error}',
-      'audit.grant.violation': '安全：授权 {grantId} 校验失败（{violations}），已吊销令牌。',
-      'audit.grant.env': '已向对话提供授权 {grantId}（虚拟机 {vmids}）的令牌凭据。',
+      'audit.grant.violation': '安全：授权 {grantId} 校验失败（{violations}），已吊销临时用户。',
+      'audit.grant.env': '已向对话提供授权 {grantId}（虚拟机 {vmids}）的临时用户凭据。',
       'audit.account.created': '已创建 PVE 服务账号 {tokenUser}。',
       'audit.account.role-created': '已创建 PVE 角色 {roleid}，权限 [{privileges}]。',
       'audit.account.violation': '安全：服务账号 {tokenUser} 校验失败（{violations}），其全部授权已吊销。',
@@ -251,6 +249,10 @@ window.__ModuleLoader__.load({
       'audit.policy.updated': '授权策略已更新。',
       'audit.state.recovered': '授权状态文件损坏，已备份。',
       'audit.state.grants-dropped': '丢弃了 {count} 条无效授权记录。',
+      'audit.state.migrated': '已将旧版令牌授权迁移为待清理状态（{legacyGrants} 条记录，{legacyAccounts} 个旧服务账号）。',
+      'audit.legacy.cleaned': '已清理旧版 API 令牌授权（账号：{accounts}，授权记录：{grantRecords} 条）。',
+      'audit.grant.orphan-removed': '已删除孤立的临时 PVE 用户 {userId}。',
+      'audit.grant.orphan-cleanup-failed': '安全：清理孤立临时 PVE 用户 {userId} 失败：{message}',
       'audit.security.verified': '已执行安全校验：{checked} 个授权，{failed} 个失败。',
     }
 
@@ -274,7 +276,7 @@ window.__ModuleLoader__.load({
       'dock.grantsTitle': 'Grants for this conversation',
       'dock.noGrants': 'No active grants for this conversation.',
       'dock.recentTitle': 'Recently ended',
-      'dock.consoleNote': 'Note: PVE API tokens cannot open VM or node consoles; this plugin grants REST API permissions only.',
+      'dock.consoleNote': 'Note: the manage level includes VM.Console for VM/CT consoles through pve_console.py; read and operate are REST only.',
       'dock.requestFor': 'Access requested for VM {vmids}',
       'dock.pendingTarget': 'Target: {host}:{port}',
       'dock.reason': 'Reason',
@@ -287,10 +289,10 @@ window.__ModuleLoader__.load({
       'dock.denying': 'Denying…',
       'dock.deciding': 'Processing…',
       'dock.revoke': 'Revoke',
-      'dock.revoking': 'Removing token…',
+      'dock.revoking': 'Removing temporary user…',
       'dock.revokePending': 'Local access removed; PVE-side cleanup is pending.',
       'dock.revokeConfirm': 'Revoke the PVE grant for VM {vmids}?',
-      'dock.granted': 'Approved and issued an access token.',
+      'dock.granted': 'Approved and issued temporary credentials.',
       'dock.denied': 'The request was denied.',
       'dock.revoked': 'Grant revoked.',
       'dock.actionFailed': 'Action failed: {error}',
@@ -316,7 +318,7 @@ window.__ModuleLoader__.load({
       'tab.connection': 'Connection',
 
       'connection.title': 'PVE connection',
-      'connection.intro': "The administrator password is stored by DSH's credential service, never in plugin configuration. The service account receives only the ACLs of active grants; conversations receive only temporary, VM-scoped API tokens.",
+      'connection.intro': "The administrator password is stored by DSH's credential service, never in plugin configuration. Each conversation grant creates a temporary PVE user with ACLs only on the approved VMs; ending or revoking the grant deletes that user.",
       'connection.host': 'Host or IP',
       'connection.hostPlaceholder': 'e.g. pve.example.com',
       'connection.port': 'Port',
@@ -325,8 +327,6 @@ window.__ModuleLoader__.load({
       'connection.password': 'Admin password',
       'connection.passwordKeep': 'Leave blank to keep the saved password',
       'connection.passwordPlaceholder': 'PVE password',
-      'connection.tokenUser': 'Service account',
-      'connection.tokenUserHint': 'A dedicated pve-realm account, e.g. dsh-access@pve. Its password is random and unused.',
       'connection.verifyTls': 'Verify the TLS certificate',
       'connection.verifyTlsHint': 'Disable only for a PVE host with a self-signed certificate.',
       'connection.adminHint': 'The admin account needs user, role and ACL management permissions (root@pam or equivalent).',
@@ -344,12 +344,12 @@ window.__ModuleLoader__.load({
       'connection.notConfigured': 'No PVE host is connected.',
       'connection.storedError': 'Saved connection error: {error}',
       'connection.actionFailed': 'Connection action failed: {error}',
-      'connection.activeGrantsError': 'Revoke all active grants before changing the PVE host, port, or service account (Settings has a "Revoke all grants" action).',
-      'connection.pendingRequestsError': 'Answer or cancel all pending PVE access requests before changing the PVE host, port, or service account.',
-      'connection.targetRequestsError': 'Revoke all active grants and answer or cancel all pending PVE access requests before changing the PVE host, port, or service account.',
+      'connection.activeGrantsError': 'Revoke all active grants before changing the PVE host or port (Settings has a "Revoke all grants" action).',
+      'connection.pendingRequestsError': 'Answer or cancel all pending PVE access requests before changing the PVE host or port.',
+      'connection.targetRequestsError': 'Revoke all active grants and answer or cancel all pending PVE access requests before changing the PVE host or port.',
 
       'grant.title': 'Grant access to this conversation',
-      'grant.intro': 'This conversation receives its own API token for exactly the selected VMs and level. Revoke it when the task is done.',
+      'grant.intro': 'This conversation receives its own temporary PVE user for exactly the selected VMs and level. Revoke it when the task is done; the plugin deletes the user and its ACLs.',
       'grant.vmids': 'VMs (select or type ids)',
       'grant.manualVmids': 'Additional VMIDs (comma separated)',
       'grant.manualVmidsPlaceholder': '101, 102',
@@ -374,8 +374,8 @@ window.__ModuleLoader__.load({
       'grant.unnamed': 'unnamed',
 
       'settings.title': 'Proxmox VE access',
-      'settings.subtitle': 'Connect and inspect a PVE host, manage per-conversation API grants and review the security audit. Conversations never receive the administrator password.',
-      'settings.tokensNote': 'PVE API tokens work for status, configuration, power and snapshots, but not for VM or node console endpoints.',
+      'settings.subtitle': 'Connect and inspect a PVE host, manage per-conversation temporary-user grants and review the security audit. Conversations never receive the administrator password.',
+      'settings.tokensNote': 'Each grant creates a temporary PVE user restricted to the target VMs; manage includes console, while read and operate are REST only.',
       'settings.connectionTitle': 'Connection',
       'settings.statusTitle': 'PVE status',
       'settings.version': 'PVE {version}',
@@ -385,7 +385,7 @@ window.__ModuleLoader__.load({
       'settings.inventoryWarning': 'Inventory warning: {error}',
       'settings.inventoryFailed': 'Could not load the inventory: {error}',
       'settings.notConnected': 'Connect a PVE host above to see its inventory.',
-      'settings.pendingRequests': '{count} PVE access request(s) are waiting in conversations. Answer or cancel them before changing the host, port, or service account.',
+      'settings.pendingRequests': '{count} PVE access request(s) are waiting in conversations. Answer or cancel them before changing the host or port.',
       'settings.policyTitle': 'Grant policy',
       'settings.maxGrantMinutes': 'Maximum grant minutes',
       'settings.approvalTimeoutSeconds': 'Request timeout (seconds)',
@@ -457,23 +457,23 @@ window.__ModuleLoader__.load({
       'audit.severity.info': 'Info',
       'audit.severity.warn': 'Warning',
       'audit.severity.critical': 'Critical',
-      'audit.connection.saved': 'Saved the PVE connection ({host}, admin {user}, service account {tokenUser}).',
+      'audit.connection.saved': 'Saved the PVE connection ({host}, admin {user}).',
       'audit.connection.removed': 'Removed the PVE connection ({host}).',
       'audit.request.created': 'Request {requestId}: VM(s) {vmids}, {level}, {minutes} min. {reason}',
       'audit.request.approved': 'Approved request {requestId} for VM(s) {vmids} ({level}).',
       'audit.request.denied': 'Denied request {requestId} for VM(s) {vmids}.',
       'audit.request.expired': 'Request {requestId} for VM(s) {vmids} expired.',
       'audit.request.cancelled': 'Request {requestId} for VM(s) {vmids} was cancelled.',
-      'audit.request.failed': 'Request {requestId} was approved but token issuance failed: {error}',
-      'audit.grant.created': 'Grant {grantId}: VM(s) {vmids} at {level} until {expires}; token {tokenId}.',
+      'audit.request.failed': 'Request {requestId} was approved but temporary-user creation failed: {error}',
+      'audit.grant.created': 'Grant {grantId}: VM(s) {vmids} at {level} until {expires}; temporary user {userId}.',
       'audit.grant.failed': 'Grant {grantId} failed: {error}',
       'audit.grant.revoking': 'Revoking grant {grantId} for VM(s) {vmids} ({reason}).',
       'audit.grant.revoked': 'Revoked grant {grantId} for VM(s) {vmids} ({reason}).',
       'audit.grant.expired': 'Grant {grantId} for VM(s) {vmids} expired.',
       'audit.grant.revoke-failed': 'Could not finish revoking grant {grantId}: {error}',
       'audit.grant.cleanup-failed': 'SECURITY: cleanup after failed grant {grantId} failed: {error}',
-      'audit.grant.violation': 'SECURITY: grant {grantId} failed verification ({violations}). Its token was revoked.',
-      'audit.grant.env': 'Handed the token credentials of grant {grantId} (VM(s) {vmids}) to the conversation.',
+      'audit.grant.violation': 'SECURITY: grant {grantId} failed verification ({violations}). Its temporary user was revoked.',
+      'audit.grant.env': 'Handed the temporary user credentials of grant {grantId} (VM(s) {vmids}) to the conversation.',
       'audit.account.created': 'Created the PVE service account {tokenUser}.',
       'audit.account.role-created': 'Created PVE role {roleid} with [{privileges}].',
       'audit.account.violation': 'SECURITY: service account {tokenUser} failed verification ({violations}). All its grants were revoked.',
@@ -483,6 +483,10 @@ window.__ModuleLoader__.load({
       'audit.policy.updated': 'Grant policy updated.',
       'audit.state.recovered': 'The grant state file was corrupt and has been backed up.',
       'audit.state.grants-dropped': 'Dropped {count} invalid grant record(s).',
+      'audit.state.migrated': 'Migrated legacy token grants to pending cleanup ({legacyGrants} record(s), {legacyAccounts} old service account(s)).',
+      'audit.legacy.cleaned': 'Cleaned up legacy API token grants (account(s): {accounts}, grant records: {grantRecords}).',
+      'audit.grant.orphan-removed': 'Removed orphaned temporary PVE user {userId}.',
+      'audit.grant.orphan-cleanup-failed': 'SECURITY: failed to clean up orphaned temporary PVE user {userId}: {message}',
       'audit.security.verified': 'Ran a security check on {checked} grant(s); {failed} failed.',
     }
 
@@ -852,7 +856,6 @@ window.__ModuleLoader__.load({
       const [port, setPort] = useState(configured ? String(connection.port ?? 8006) : '8006')
       const [user, setUser] = useState(configured ? connection.user : 'root@pam')
       const [password, setPassword] = useState('')
-      const [tokenUser, setTokenUser] = useState(configured ? connection.tokenUser : 'dsh-access@pve')
       const [verifyTls, setVerifyTls] = useState(configured ? connection.verifyTls !== false : true)
       const [busy, setBusy] = useState('')
       const [error, setError] = useState('')
@@ -863,25 +866,22 @@ window.__ModuleLoader__.load({
           setHost(connection.host ?? '')
           setPort(String(connection.port ?? 8006))
           setUser(connection.user ?? '')
-          setTokenUser(connection.tokenUser ?? 'dsh-access@pve')
           setVerifyTls(connection.verifyTls !== false)
           setPassword('')
         } else if (connection?.configured === false) {
           setHost('')
           setPort('8006')
           setUser('root@pam')
-          setTokenUser('dsh-access@pve')
           setVerifyTls(true)
           setPassword('')
         }
-      }, [connection?.configured, connection?.host, connection?.port, connection?.user, connection?.tokenUser, connection?.verifyTls])
+      }, [connection?.configured, connection?.host, connection?.port, connection?.user, connection?.verifyTls])
 
       const payload = () => ({
         host,
         port: String(port).trim() === '' ? undefined : Number(port),
         user,
         password,
-        tokenUser,
         verifyTls,
       })
 
@@ -983,16 +983,6 @@ window.__ModuleLoader__.load({
               onChange: (event) => setPassword(event.target.value),
             }),
           ),
-          h('label', { className: 'pve-field' },
-            h('span', null, t('connection.tokenUser')),
-            h('input', {
-              type: 'text',
-              value: tokenUser,
-              required: true,
-              autoComplete: 'off',
-              onChange: (event) => setTokenUser(event.target.value),
-            }),
-          ),
         ),
         h('div', { className: 'pve-row', style: { marginTop: '8px' } },
           h('label', { className: 'pve-check pve-small' },
@@ -1007,7 +997,6 @@ window.__ModuleLoader__.load({
         h('p', { className: 'pve-note' }, t('connection.verifyTlsHint')),
         h('p', { className: 'pve-note' }, t('connection.adminHint')),
         h('p', { className: 'pve-note' }, t('connection.tfaHint')),
-        h('p', { className: 'pve-note' }, t('connection.tokenUserHint')),
         error ? h('p', { className: 'pve-error', role: 'alert' }, error) : null,
         message ? h('p', { className: 'pve-ok', role: 'status', 'aria-live': 'polite' }, message) : null,
         h('div', { className: 'pve-actions' },
@@ -1246,7 +1235,7 @@ window.__ModuleLoader__.load({
             : null,
         ),
         h('div', { className: 'pve-muted pve-small' },
-          `${t('dock.expires', { time: formatTime(grant.expiresAt, ctx) })} · ${grant.tokenId}`),
+          `${t('dock.expires', { time: formatTime(grant.expiresAt, ctx) })} · ${grant.userId ?? grant.id}`),
         active && grant.verifiedAt
           ? h('div', { className: 'pve-muted pve-small' }, t('dock.lastVerified', { time: formatTime(grant.verifiedAt, ctx) }))
           : null,
@@ -2030,6 +2019,7 @@ window.__ModuleLoader__.load({
         host: value(entry.host),
         user: value(entry.user),
         tokenUser: value(entry.tokenUser),
+        userId: value(entry.userId),
         requestId: value(entry.requestId),
         vmids: Array.isArray(entry.vmids) ? entry.vmids.join(', ') : value(entry.vmids),
         level: entry.level ? levelLabel(t, entry.level) : '?',
@@ -2038,6 +2028,10 @@ window.__ModuleLoader__.load({
         grantId: value(entry.grantId),
         expires: formatTime(entry.expiresAt, ctx),
         tokenId: value(entry.tokenId),
+        accounts: Array.isArray(entry.accounts) ? entry.accounts.join(', ') : value(entry.accounts),
+        grantRecords: value(entry.grantRecords),
+        legacyGrants: value(entry.legacyGrants),
+        legacyAccounts: value(entry.legacyAccounts),
         error: value(entry.error),
         violations: Array.isArray(entry.violations) ? entry.violations.join(', ') : value(entry.violations),
         roleid: value(entry.roleid),

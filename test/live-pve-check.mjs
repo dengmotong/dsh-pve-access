@@ -37,7 +37,6 @@ try {
     port: Number(process.env.PVE_PORT ?? 8006),
     user,
     password,
-    tokenUser: process.env.PVE_TOKEN_USER ?? 'dsh-access@pve',
     verifyTls: process.env.PVE_VERIFY === '1',
   })
   console.log('connection', JSON.stringify(saved))

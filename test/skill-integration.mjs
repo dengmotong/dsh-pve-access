@@ -15,7 +15,7 @@ const PVE_CONSOLE_PY = join(skillDir, 'scripts', 'pve_console.py')
 
 if (!existsSync(PVE_PY) || !existsSync(PVE_CONSOLE_PY)) {
   if (process.env.PVE_OPS_SKILL_DIR) {
-    console.log(`SKIP token-skill integration test: proxmox-vm-ops scripts not found under ${skillDir}`)
+    console.log(`SKIP skill integration test: proxmox-vm-ops scripts not found under ${skillDir}`)
     process.exit(0)
   }
   throw new Error(`bundled proxmox-vm-ops scripts are missing under ${skillDir}`)
@@ -33,16 +33,16 @@ const credentials = {
   async deleteRecord(key) { records.delete(key) },
 }
 
-function run(script, args, env) {
+function run(command, args, env) {
   return new Promise((resolve, reject) => {
-    const child = spawn('python3', [script, ...args], {
+    const child = spawn(command, args, {
       env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1', ...env },
     })
     let stdout = ''
     let stderr = ''
     const timer = setTimeout(() => {
       child.kill('SIGKILL')
-      reject(new Error(`timed out: ${script} ${args.join(' ')}`))
+      reject(new Error(`timed out: ${command} ${args.join(' ')}`))
     }, 20_000)
     child.stdout.on('data', (chunk) => { stdout += chunk })
     child.stderr.on('data', (chunk) => { stderr += chunk })
@@ -67,47 +67,53 @@ try {
     port: server.port,
     user: 'root@pam',
     password: 'admin-secret',
-    tokenUser: 'dsh-access@pve',
     verifyTls: false,
   })
   const { grant } = await service.issueManualGrant({
     sessionId: 'skill-session',
     vmids: [101],
-    level: 'read',
+    level: 'manage',
     minutes: 10,
-    reason: 'token integration check',
+    reason: 'temporary user integration check',
   })
   const envResult = await service.getGrantEnv({ sessionId: 'skill-session', grantId: grant.id })
   const env = envResult.grants[0].env
+  assert.equal(env.PVE_USER, grant.userId)
+  assert.equal('PVE_API_TOKEN' in env, false)
 
-  const list = await run(PVE_PY, ['ls'], env)
+  const list = await run('python3', [PVE_PY, 'ls'], env)
   assert.equal(list.status, 0, list.stderr || list.stdout)
   assert.match(list.stdout, /101/)
   assert.doesNotMatch(list.stdout, /\b102\b/)
 
-  const status = await run(PVE_PY, ['status', '101'], env)
+  const status = await run('python3', [PVE_PY, 'status', '101'], env)
   assert.equal(status.status, 0, status.stderr || status.stdout)
   assert.match(status.stdout, /"vmid": 101/)
 
-  const other = await run(PVE_PY, ['status', '102'], env)
+  const other = await run('python3', [PVE_PY, 'status', '102'], env)
   assert.notEqual(other.status, 0, 'a grant for 101 must not read 102')
 
-  const tokenStyle = { ...env }
-  delete tokenStyle.PVE_API_TOKEN
-  const statusByTokenStyleUser = await run(PVE_PY, ['status', '101'], tokenStyle)
-  assert.equal(statusByTokenStyleUser.status, 0, statusByTokenStyleUser.stderr || statusByTokenStyleUser.stdout)
-
-  const consoleCall = await run(PVE_CONSOLE_PY, ['info', '101'], env)
-  assert.notEqual(consoleCall.status, 0, 'API tokens cannot access the console')
-  const consoleOutput = `${consoleCall.stdout}\n${consoleCall.stderr}`
-  assert.match(consoleOutput, /API tokens cannot access/)
+  // The console script must accept the temporary PVE user credentials and
+  // complete a ticket login. The mock PVE does not implement termproxy itself.
+  const consoleLogin = await run('python3', [
+    '-c',
+    [
+      'import argparse, os, sys',
+      `sys.path.insert(0, ${JSON.stringify(join(skillDir, 'scripts'))})`,
+      'import pve_console',
+      'args = argparse.Namespace(host=None, user=None, password=None)',
+      'c = pve_console.client(args)',
+      'print("console-login", c.user)',
+    ].join('\n'),
+  ], env)
+  assert.equal(consoleLogin.status, 0, consoleLogin.stderr || consoleLogin.stdout)
+  assert.match(consoleLogin.stdout, new RegExp(`console-login ${grant.userId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
 
   console.log(JSON.stringify({
     pveList: list.stdout.trim().split('\n')[0],
     status: 'ok',
     crossVmDenied: 'ok',
-    tokenStyleUser: 'ok',
-    consoleRefused: 'ok',
+    consoleCredentialLogin: 'ok',
   }, null, 2))
 } finally {
   service.dispose()

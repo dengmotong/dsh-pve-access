@@ -5,15 +5,15 @@ Configuration (env vars, or matching flags on each subcommand):
   PVE_HOST      192.168.1.102            host or https URL
   PVE_USER      your-user@pve            user@realm
   PVE_PASSWORD  <password>               password
-  PVE_API_TOKEN user@realm!token=secret  a PVE API token (alternative to a ticket)
+  PVE_API_TOKEN user@realm!token=secret  optional legacy API token (REST only)
   PVE_NODE      pve                      default node name (optional)
 
-When PVE_USER itself contains `!` (for example `dsh-access@pve!dsh-1a2b`)
-and PVE_PASSWORD is the token secret, the client uses API-token authentication.
-The dsh-pve-access plugin exports PVE_API_TOKEN as well as the matching
-PVE_USER/PVE_PASSWORD pair. PVE API tokens can use the REST API but cannot
-open the VM/node console endpoints; use pve_console.py only with a user
-password.
+The dsh-pve-access plugin provides a temporary PVE user through
+PVE_USER/PVE_PASSWORD; it does not issue API tokens. When PVE_USER itself
+contains `!` (for example `user@pve!token`) and PVE_PASSWORD is the token
+secret, the client still uses API-token authentication for REST calls.
+PVE API tokens cannot open the VM/node console endpoints; use pve_console.py
+only with a PVE user password.
 
 Examples:
   pve.py ls
